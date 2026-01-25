@@ -5,6 +5,9 @@ on:
     tags:
       - "*"   # runs only when a tag is pushed
 
+permissions:
+  contents: write
+
 jobs:
   build-windows:
     runs-on: windows-latest
