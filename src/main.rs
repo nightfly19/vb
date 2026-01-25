@@ -32,8 +32,6 @@ use crate::util::image;
 struct Args {
     #[arg(short, long)]
     debug: bool,
-    #[arg(long)]
-    no_signatures: bool,
     #[command(subcommand)]
     command: Commands,
 }
@@ -65,9 +63,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             ref output_dir,
         } => {
             let mut dim = dim::DIM::from_image_file(&dim_image)?;
-	    if args.no_signatures == true {
-		dim.metadata.header.strip_signatures();
-	    }
             dim.dump_to_directory(&output_dir)?;
         },
         Commands::Compile {
@@ -75,9 +70,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             ref dim_image,
         } => {
             let mut dim = dim::DIM::from_directory(&input_dir)?;
-	    if args.no_signatures == true {
-		dim.metadata.header.strip_signatures();
-	    }
             dim.to_image_file(dim_image)?;
         }
     }
