@@ -35,3 +35,8 @@ jobs:
         with:
           name: windows-release
           path: target/release/*.exe
+
+      - name: Upload binary to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: target/release/*.exe
