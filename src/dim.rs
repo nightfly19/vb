@@ -13,23 +13,25 @@ use image::{DynamicImage, ImageFormat, ImageReader, ImageResult, Rgb, RgbImage};
 use rgb565::Rgb565;
 use std::io::{self, BufRead, BufReader, Cursor};
 
-use log::{info, warn, error, debug, trace};
+use log::{debug, error, info, trace, warn};
 
 use crate::util;
 
 use crate::util::bytes::copy_in;
+
+use crate::sprite_sheet;
 
 const DIM_SIZE: usize = 0x400000;
 
 const SYSTEM_SPRITES: u16 = 10;
 pub fn stage_sprites(stage: Option<u16>) -> u16 {
     match stage {
-	Some(stage) => match stage {
+        Some(stage) => match stage {
             0 => 6,
             1 => 7,
             _ => 14,
-	},
-	None => 0,
+        },
+        None => 0,
     }
 }
 
@@ -89,9 +91,9 @@ impl Header {
     }
 
     pub fn strip_signatures(&mut self) -> () {
-	info!("Stripping signatures");
-	self.header_signature = [0u8; 32];
-	self.sprite_signature = [0u8; 32];
+        info!("Stripping signatures");
+        self.header_signature = [0u8; 32];
+        self.sprite_signature = [0u8; 32];
     }
 }
 
@@ -186,7 +188,12 @@ impl StatsEntry {
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, Box<dyn Error>> {
         let mut bytes: [u8; Self::LENGTH_BYTES] = [0u8; Self::LENGTH_BYTES];
-        copy_in(&mut bytes, 0, 2, &util::bytes::u16_none_is_max(self.stage).to_le_bytes())?;
+        copy_in(
+            &mut bytes,
+            0,
+            2,
+            &util::bytes::u16_none_is_max(self.stage).to_le_bytes(),
+        )?;
         copy_in(
             &mut bytes,
             2,
@@ -197,8 +204,18 @@ impl StatsEntry {
             })
             .to_le_bytes(),
         )?;
-        copy_in(&mut bytes, 4, 2, &util::bytes::u16_none_is_max(self.attribute).to_le_bytes())?;
-        copy_in(&mut bytes, 6, 2, &util::bytes::u16_none_is_max(self.type_).to_le_bytes())?;
+        copy_in(
+            &mut bytes,
+            4,
+            2,
+            &util::bytes::u16_none_is_max(self.attribute).to_le_bytes(),
+        )?;
+        copy_in(
+            &mut bytes,
+            6,
+            2,
+            &util::bytes::u16_none_is_max(self.type_).to_le_bytes(),
+        )?;
         copy_in(
             &mut bytes,
             8,
@@ -294,35 +311,44 @@ impl Stats {
     }
 
     pub fn sanity_check(&self, dim: &DIM) -> Result<(), Box<dyn Error>> {
-	let mut seen_none: bool = false;
-	let mut first_pool_battle_chance = 0usize;
-	let mut second_pool_battle_chance = 0usize;
-	for (i, stat) in self.iter().enumerate() {
-	    match stat {
-		Some(stat) => {
-		    if seen_none {
-		        warn!("Character {:02} missing", i-1);
-		    }
-		    first_pool_battle_chance += stat.first_pool_battle_chance.unwrap_or(0) as usize;
-		    second_pool_battle_chance += stat.second_pool_battle_chance.unwrap_or(0) as usize;
-		}
-		None => {
-		    seen_none = true;
-		}
-	    }
-	}
+        let mut seen_none: bool = false;
+        let mut first_pool_battle_chance = 0usize;
+        let mut second_pool_battle_chance = 0usize;
+        for (i, stat) in self.iter().enumerate() {
+            match stat {
+                Some(stat) => {
+                    if seen_none {
+                        warn!("Character {:02} missing", i - 1);
+                    }
+                    first_pool_battle_chance += stat.first_pool_battle_chance.unwrap_or(0) as usize;
+                    second_pool_battle_chance +=
+                        stat.second_pool_battle_chance.unwrap_or(0) as usize;
+                }
+                None => {
+                    seen_none = true;
+                }
+            }
+        }
 
-	if first_pool_battle_chance != 100 {
-	    return Err(format!("First pool battle chance doesn't add up to 100: {}", first_pool_battle_chance).into())
-	}
+        if first_pool_battle_chance != 100 {
+            return Err(format!(
+                "First pool battle chance doesn't add up to 100: {}",
+                first_pool_battle_chance
+            )
+            .into());
+        }
 
-	if second_pool_battle_chance != 100 {
-	    return Err(format!("Second pool battle chance doesn't add up to 100: {}", second_pool_battle_chance).into())
-	}
+        if second_pool_battle_chance != 100 {
+            return Err(format!(
+                "Second pool battle chance doesn't add up to 100: {}",
+                second_pool_battle_chance
+            )
+            .into());
+        }
 
-	// TODO: Validate type and attacks here
+        // TODO: Validate type and attacks here
 
-	Ok(())
+        Ok(())
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, Box<dyn Error>> {
@@ -884,7 +910,7 @@ pub struct Sprite {
 }
 
 impl Sprite {
-    pub fn write_png_to_file(&self, path: &Path) -> Result<(), Box<dyn Error>> {
+    pub fn as_rgb_image(&self) -> RgbImage {
         let mut image = RgbImage::new(self.dimensions.width as u32, self.dimensions.height as u32);
 
         let pixel_values: Vec<[u8; 2]> = self
@@ -907,47 +933,41 @@ impl Sprite {
             }
         }
 
-        let mut png_bytes = Vec::new();
-        let mut cursor = Cursor::new(&mut png_bytes);
-
-        image.write_to(&mut cursor, ImageFormat::Png)?;
-
-        write_atomic::write_file(path, &png_bytes)?;
-        Ok(())
+        image
     }
 
-    pub fn read_png_from_file(path: &Path) -> Result<Sprite, Box<dyn Error>> {
-        match ImageReader::open(path)?.with_guessed_format()?.decode()? {
-            DynamicImage::ImageRgb8(image) => {
-                let dimensions = SpriteDimensionsEntry {
-                    width: image.width() as u16,
-                    height: image.height() as u16,
-                };
-                let mut packed_pixel_data =
-                    vec![0u8; dimensions.width as usize * dimensions.height as usize * 2];
-                let mut i = 0usize;
-                for y in 0..image.height() {
-                    for x in 0..image.width() {
-                        let pixel = image.get_pixel(x, y);
-                        let red = util::image::LOOKUP_TABLE_8_BIT_TO_5_BIT[pixel[0] as usize]
-                            .ok_or("Image contains invalid RGB565 color...")?;
-                        let green = util::image::LOOKUP_TABLE_8_BIT_TO_6_BIT[pixel[1] as usize]
-                            .ok_or("Image contains invalid RGB565 color...")?;
-                        let blue = util::image::LOOKUP_TABLE_8_BIT_TO_5_BIT[pixel[2] as usize]
-                            .ok_or("Image contains invalid RGB565 color...")?;
-                        let mut packed_pixel = Rgb565::pack_565((red, green, blue));
-                        packed_pixel_data[i] = (packed_pixel & 0xff) as u8;
-                        packed_pixel_data[i + 1] = ((packed_pixel & 0xff00) >> 8) as u8;
-                        i += 2;
-                    }
-                }
-                Ok(Sprite {
-                    dimensions,
-                    pixels: packed_pixel_data,
-                })
+    pub fn write_png_to_file(&self, path: &Path) -> Result<(), Box<dyn Error>> {
+        let image = self.as_rgb_image();
+        util::image::write_png_to_file(&image, path)
+    }
+
+    pub fn from_image(image: &RgbImage) -> Result<Sprite, Box<dyn Error>> {
+        let dimensions = SpriteDimensionsEntry {
+            width: image.width() as u16,
+            height: image.height() as u16,
+        };
+        let mut packed_pixel_data =
+            vec![0u8; dimensions.width as usize * dimensions.height as usize * 2];
+        let mut i = 0usize;
+        for y in 0..image.height() {
+            for x in 0..image.width() {
+                let pixel = image.get_pixel(x, y);
+                let red = util::image::LOOKUP_TABLE_8_BIT_TO_5_BIT[pixel[0] as usize]
+                    .ok_or("Image contains invalid RGB565 color...")?;
+                let green = util::image::LOOKUP_TABLE_8_BIT_TO_6_BIT[pixel[1] as usize]
+                    .ok_or("Image contains invalid RGB565 color...")?;
+                let blue = util::image::LOOKUP_TABLE_8_BIT_TO_5_BIT[pixel[2] as usize]
+                    .ok_or("Image contains invalid RGB565 color...")?;
+                let mut packed_pixel = Rgb565::pack_565((red, green, blue));
+                packed_pixel_data[i] = (packed_pixel & 0xff) as u8;
+                packed_pixel_data[i + 1] = ((packed_pixel & 0xff00) >> 8) as u8;
+                i += 2;
             }
-            _ => Err("Sprite image was unexpected format".into()),
         }
+        Ok(Sprite {
+            dimensions,
+            pixels: packed_pixel_data,
+        })
     }
 }
 
@@ -997,9 +1017,21 @@ impl Sprites {
         Ok(Sprites(sprites))
     }
 
-    fn from_directory(dir_path: &Path) -> Result<Sprites, Box<dyn Error>> {
+    fn from_directory(
+        dir_path: &Path,
+        indexed_images: Option<&mut HashMap<usize, RgbImage>>,
+        reject_invalid_colors: bool,
+    ) -> Result<Sprites, Box<dyn Error>> {
         let mut sprites: Vec<Sprite> = Vec::new();
-        let mut sprites_with_index: HashMap<usize, Sprite> = HashMap::new();
+        let mut sprites_with_index: HashMap<usize, RgbImage>;
+        let indexed_images = match indexed_images {
+            Some(map) => map,
+            None => {
+                sprites_with_index = HashMap::new();
+                &mut sprites_with_index
+            }
+        };
+
         for entry in fs::read_dir(dir_path)? {
             let entry = entry?;
             if entry.file_type()?.is_file() {
@@ -1008,16 +1040,32 @@ impl Sprites {
                 if let Some(stem) = stem {
                     if let Some(string) = stem.to_str() {
                         if let Ok(i) = string.parse::<usize>() {
-                            let sprite = Sprite::read_png_from_file(&path)?;
-                            sprites_with_index.insert(i, sprite);
+                            if indexed_images.contains_key(&i) {
+                                debug!(
+                                    "index {} already in image map, skipping reading {}",
+                                    i,
+                                    path.display()
+                                );
+                            } else {
+                                if let Some(sprite) =
+                                    util::image::read_png_from_file(&path, reject_invalid_colors)?
+                                {
+                                    indexed_images.insert(i, sprite);
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-        for i in 0..sprites_with_index.len() {
-            let sprite = sprites_with_index.remove(&i).ok_or("Missing image file")?;
-            sprites.push(sprite);
+        if let Some(max_key) = indexed_images.keys().max() {
+            for i in 0..=*max_key {
+                let image = indexed_images
+                    .remove(&i)
+                    .ok_or::<String>(format!("Missing image for index {}", i).into())?;
+                let sprite = Sprite::from_image(&image)?;
+                sprites.push(sprite);
+            }
         }
         Ok(Sprites(sprites))
     }
@@ -1188,21 +1236,18 @@ impl DIM {
             *byte = !(*byte);
         }
 
-        write_atomic::write_file(
-            file_path,
-            &bytes,
-        )?;
+        write_atomic::write_file(file_path, &bytes)?;
 
-	Ok(())
+        Ok(())
     }
 
     pub fn sanity_check(&self) -> Result<(), Box<dyn Error>> {
-	self.stats.sanity_check(&self)?;
-	Ok(())
+        self.stats.sanity_check(&self)?;
+        Ok(())
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, Box<dyn Error>> {
-	self.sanity_check()?;
+        self.sanity_check()?;
         let mut bytes: Vec<u8> = vec![0; DIM::SIZE_BYTES];
         let header = self.metadata.header.to_bytes()?;
         copy_in(&mut bytes, Header::SECTION_START, header.len(), &header)?;
@@ -1272,7 +1317,11 @@ impl DIM {
         Ok(bytes)
     }
 
-    pub fn dump_to_directory(&self, dir_path: &Path) -> Result<(), Box<dyn Error>> {
+    pub fn dump_to_directory(
+        &self,
+        dir_path: &Path,
+        sprite_sheets: bool,
+    ) -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(&dir_path)?;
         write_atomic::write_file(
             dir_path.join("metadata.json"),
@@ -1294,16 +1343,37 @@ impl DIM {
                     let character_dir = dir_path.join(format!("characters/{:02}", i));
                     fs::create_dir_all(&character_dir)?;
                     let character_sprites_dir = character_dir.join("sprites");
+                    let character_sprite_sheet_path = character_sprites_dir.join("spritesheet.png");
+                    let mut sprite_sheet = match sprite_sheets {
+                        true => Some(sprite_sheet::SpriteSheet::new()),
+                        false => None,
+                    };
+                    fs::create_dir_all(&character_sprites_dir)?;
                     for (sprite_i, sprite) in self.sprites[character_sprite_offset as usize..]
                         .iter()
                         .take(character_sprite_count as usize)
                         .enumerate()
                     {
-                        let sprite_png_file =
-                            character_sprites_dir.join(format!("{:02}.png", sprite_i));
-                        sprite.write_png_to_file(&sprite_png_file)?;
+                        if let Some(stage) = character.stage {
+                            let sprite_image = sprite.as_rgb_image();
+                            if let Some(ref mut sprite_sheet) = sprite_sheet {
+                                sprite_sheet.collect_sprite(
+                                    &sprite_image,
+                                    stage,
+                                    sprite_i as u16,
+                                )?;
+                            }
+                            let sprite_png_file =
+                                character_sprites_dir.join(format!("{:02}.png", sprite_i));
+                            util::image::write_png_to_file(&sprite_image, &sprite_png_file)?;
+                        }
                     }
-                    fs::create_dir_all(&character_sprites_dir)?;
+                    if let Some(sprite_sheet) = sprite_sheet {
+                        util::image::write_png_to_file(
+                            &sprite_sheet.image,
+                            &character_sprite_sheet_path,
+                        )?;
+                    }
                     write_atomic::write_file(
                         character_dir.join("stats.json"),
                         &serde_json::to_vec_pretty(&character)?,
@@ -1370,7 +1440,11 @@ impl DIM {
         Ok(())
     }
 
-    pub fn from_directory(dir_path: &Path) -> Result<DIM, Box<dyn Error>> {
+    pub fn from_directory(
+        dir_path: &Path,
+        sprite_sheets: bool,
+        reject_invalid_colors: bool,
+    ) -> Result<DIM, Box<dyn Error>> {
         let metadata: Metadata = Metadata::from_json_file(&dir_path.join("metadata.json"))?;
         let stats: Stats = Stats::from_directory(&dir_path.join("characters"))?;
         let evolution_requirements: EvolutionRequirements =
@@ -1378,15 +1452,34 @@ impl DIM {
         let adventures: Adventures = Adventures::from_directory(&dir_path.join("adventures"))?;
         let attribute_fusions: AttributeFusions =
             AttributeFusions::from_directory(&dir_path.join("attribute_fusions"))?;
-        let mut sprites = Sprites::from_directory(&dir_path.join("sprites"))?;
+        let mut sprites =
+            Sprites::from_directory(&dir_path.join("sprites"), None, reject_invalid_colors)?;
         if sprites.len() != 10 {
             return Err("Invalid number of system sprite images".into());
         }
         for (i, stat) in stats.iter().enumerate() {
             if let Some(stat) = stat {
                 let char_sprite_dir = dir_path.join(format!("characters/{:02}/sprites", i));
+                let character_sprite_sheet_path = char_sprite_dir.join("spritesheet.png");
+                let sprite_sheet = sprite_sheet::SpriteSheet::from_image_file(
+                    &character_sprite_sheet_path,
+                    false,
+                )?;
+                let mut index_images = match sprite_sheet {
+                    Some(sprite_sheet) => {
+                        Some(sprite_sheet.extract_sprites(stat.stage.ok_or("")?)?)
+                    }
+                    None => None,
+                };
                 let expected_sprite_count = stage_sprites(stat.stage);
-                let mut char_sprites = Sprites::from_directory(&char_sprite_dir)?;
+                let mut char_sprites = match index_images {
+                    Some(mut index_images) => Sprites::from_directory(
+                        &char_sprite_dir,
+                        Some(&mut index_images),
+                        reject_invalid_colors,
+                    )?,
+                    None => Sprites::from_directory(&char_sprite_dir, None, reject_invalid_colors)?,
+                };
                 if expected_sprite_count as usize != char_sprites.len() {
                     return Err("Invalid number of images for character".into());
                 }
