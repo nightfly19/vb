@@ -2,7 +2,7 @@
 
 pkgs.rustPlatform.buildRustPackage rec {
   pname = "nightfly-vb";
-  version = "0.1.2";
+  version = "0.1.3";
 
   src = pkgs.lib.cleanSource ./.; # Refers to the local source code
 
